@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>XUV700 Drive</title>
+<style>
+body{margin:0;overflow:hidden;background:#000;font-family:sans-serif}
+#info{position:absolute;top:8px;left:8px;color:#fff;background:rgba(0,0,0,.5);padding:6px 10px;border-radius:6px;font-size:14px}
+#controls{position:absolute;bottom:10px;left:0;right:0;display:flex;justify-content:space-between;padding:0 10px;user-select:none}
+.grp{display:flex;gap:8px}
+button{width:76px;height:62px;font-size:16px;border:none;border-radius:10px;background:rgba(255,255,255,.35);color:#fff;touch-action:none}
+</style>
+</head>
+<body>
+<div id="info">Speed: <span id="spd">0</span> km/h<br>Model: [author name] on Sketchfab</div>
+<div id="controls">
+  <div class="grp"><button data-k="l">LEFT</button><button data-k="r">RIGHT</button></div>
+  <div class="grp"><button data-k="b">BRAKE</button><button data-k="g">GAS</button></div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { GLTFLoader } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+
+// Renderer, scene, camera
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xbfd8e8);
+scene.fog = new THREE.Fog(0xbfd8e8, 150, 700);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
+
+// Lights
+scene.add(new THREE.HemisphereLight(0xffffff, 0x665544, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(50, 100, 30);
+scene.add(sun);
+
+// Ground and circular road
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(2000, 2000),
+  new THREE.MeshStandardMaterial({ color: 0x7a9a4a })
+);
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+const road = new THREE.Mesh(
+  new THREE.RingGeometry(180, 200, 96),
+  new THREE.MeshStandardMaterial({ color: 0x333333 })
+);
+road.rotation.x = -Math.PI / 2;
+road.position.y = 0.02;
+scene.add(road);
+
+// Car: placeholder box until the model loads
+const car = new THREE.Group();
+car.position.set(190, 0, 0);
+scene.add(car);
+
+const placeholder = new THREE.Mesh(
+  new THREE.BoxGeometry(1.9, 1.5, 4.7),
+  new THREE.MeshStandardMaterial({ color: 0x111111 })
+);
+placeholder.position.y = 0.75;
+car.add(placeholder);
+
+new GLTFLoader().load('xuv700.glb', (gltf) => {
+  car.remove(placeholder);
+  const m = gltf.scene;
+
+  // Scale so the car's length is 4.695 m (XUV700 length)
+  let box = new THREE.Box3().setFromObject(m);
+  const size = box.getSize(new THREE.Vector3());
+  if (size.x > size.z) m.rotation.y = Math.PI / 2; // make it face the right way
+  m.scale.setScalar(4.695 / Math.max(size.x, size.z));
+
+  // Center the model on the ground
+  box = new THREE.Box3().setFromObject(m);
+  const c = box.getCenter(new THREE.Vector3());
+  m.position.set(-c.x, -box.min.y, -c.z);
+  car.add(m);
+}, undefined, (err) => console.error('Model failed to load', err));
+
+// Controls: touch buttons and keyboard
+const keys = {};
+const touch = {};
+addEventListener('keydown', (e) => keys[e.key] = true);
+addEventListener('keyup', (e) => keys[e.key] = false);
+document.querySelectorAll('button').forEach((b) => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', (e) => { e.preventDefault(); touch[k] = true; startAudio(); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) =>
+    b.addEventListener(ev, () => touch[k] = false));
+});
+
+// Engine sound (starts on first tap)
+let osc = null;
+function startAudio() {
+  if (osc) return;
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  osc = ac.createOscillator();
+  const g = ac.createGain();
+  osc.type = 'sawtooth';
+  g.gain.value = 0.03;
+  osc.connect(g).connect(ac.destination);
+  osc.start();
+}
+
+// Driving physics
+let speed = 0;
+let heading = 0;
+const MAX_SPEED = 50; // 50 m/s = 180 km/h
+const speedEl = document.getElementById('spd');
+
+function update(dt) {
+  const gas = touch.g || keys.ArrowUp;
+  const brake = touch.b || keys.ArrowDown;
+  const left = touch.l || keys.ArrowLeft;
+  const right = touch.r || keys.ArrowRight;
+
+  if (gas) speed += 12 * dt;
+  if (brake) speed -= 25 * dt;
+  else speed -= 2 * dt; // natural slowdown
+  speed = Math.max(-10, Math.min(MAX_SPEED, speed));
+
+  const turn = (left ? 1 : 0) - (right ? 1 : 0);
+  heading += turn * (Math.abs(speed) / MAX_SPEED) * 1.5 * dt;
+
+  car.rotation.y = heading;
+  car.position.x -= Math.sin(heading) * speed * dt;
+  car.position.z -= Math.cos(heading) * speed * dt;
+
+  if (osc) osc.frequency.value = 60 + Math.abs(speed) * 4;
+  speedEl.textContent = Math.round(Math.abs(speed) * 3.6);
+
+  // Chase camera behind the car
+  const offset = new THREE.Vector3(0, 3, 8).applyAxisAngle(new THREE.Vector3(0, 1, 0), heading);
+  camera.position.lerp(car.position.clone().add(offset), 0.1);
+  camera.lookAt(car.position.x, 1.2, car.position.z);
+}
+
+// Game loop
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
